@@ -1,0 +1,32 @@
+#!/bin/bash
+set -euo pipefail
+
+LIGHTDM_CONF_DIR="/etc/lightdm/lightdm.conf.d"
+LIGHTDM_CONF_FILE="$LIGHTDM_CONF_DIR/20-omarchy.conf"
+GREETER_CONF_FILE="$LIGHTDM_CONF_DIR/20-omarchy-gtk-greeter.conf"
+
+sudo install -d -m 0755 "$LIGHTDM_CONF_DIR"
+
+cat <<EOF | sudo tee "$LIGHTDM_CONF_FILE" >/dev/null
+[LightDM]
+run-directory=/run/lightdm
+
+[Seat:*]
+greeter-session=lightdm-gtk-greeter
+greeter-hide-users=false
+greeter-show-manual-login=true
+allow-guest=false
+user-session=default
+EOF
+
+cat <<EOF | sudo tee "$GREETER_CONF_FILE" >/dev/null
+[greeter]
+theme-name=Adwaita-dark
+icon-theme-name=Yaru
+xft-antialias=true
+font-name=Sans 11
+EOF
+
+echo "Updated LightDM config:"
+echo "  $LIGHTDM_CONF_FILE"
+echo "  $GREETER_CONF_FILE"

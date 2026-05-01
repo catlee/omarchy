@@ -3,10 +3,10 @@ set -euo pipefail
 
 ~/.local/share/omarchy/bin/omarchy-show-logo
 
-echo "Configuring multiuser login with greetd + tuigreet"
+echo "Configuring multiuser login with LightDM"
 
-if omarchy-pkg-missing greetd greetd-tuigreet >/dev/null 2>&1; then
-  echo "Installing greetd dependencies"
+if omarchy-pkg-missing lightdm lightdm-gtk-greeter >/dev/null 2>&1; then
+  echo "Installing LightDM dependencies"
   echo "Refreshing pacman keyring + package databases"
   if omarchy-cmd-present omarchy-update-keyring; then
     omarchy-update-keyring
@@ -14,12 +14,12 @@ if omarchy-pkg-missing greetd greetd-tuigreet >/dev/null 2>&1; then
     sudo pacman -Sy --noconfirm archlinux-keyring >/dev/null
   fi
   sudo pacman -Syy --noconfirm >/dev/null
-  sudo pacman -S --noconfirm --needed greetd greetd-tuigreet
+  sudo pacman -S --noconfirm --needed lightdm lightdm-gtk-greeter
 fi
 
-if omarchy-cmd-present omarchy-refresh-greetd; then
-  echo "Refreshing Omarchy greetd + tuigreet config from current theme"
-  omarchy-refresh-greetd
+if omarchy-cmd-present omarchy-refresh-lightdm; then
+  echo "Refreshing Omarchy LightDM config"
+  omarchy-refresh-lightdm
 fi
 
 if omarchy-cmd-present omarchy-refresh-hyprlock-logind-bridge; then
@@ -27,19 +27,16 @@ if omarchy-cmd-present omarchy-refresh-hyprlock-logind-bridge; then
   omarchy-refresh-hyprlock-logind-bridge
 fi
 
-echo "Disabling SDDM service if present"
-sudo systemctl disable sddm.service >/dev/null 2>&1 || true
+echo "Enabling LightDM service"
+sudo systemctl enable lightdm.service
 
-echo "Enabling greetd service"
-sudo systemctl enable greetd.service
-
-if [[ "${GREETD_APPLY_NOW:-0}" == "1" ]]; then
-  echo "Applying now: restarting greetd (this will end current graphical session)"
-  sudo systemctl restart greetd.service
+if [[ ${LIGHTDM_APPLY_NOW:-0} == "1" ]]; then
+  echo "Applying now: restarting lightdm (this will end current graphical session)"
+  sudo systemctl restart lightdm.service
 else
-  echo "Configured. To apply immediately: sudo systemctl restart greetd.service"
-  echo "Otherwise reboot and verify greetd login."
+  echo "Configured. To apply immediately: sudo systemctl restart lightdm.service"
+  echo "Otherwise reboot and verify LightDM login."
 fi
 
 echo "Tip: after changing Omarchy theme/background/font, rerun:"
-echo "  omarchy-refresh-greetd"
+echo "  omarchy-refresh-lightdm"

@@ -108,8 +108,8 @@ ripgrep
 ruby
 rust
 satty
-greetd
-greetd-tuigreet
+lightdm
+lightdm-gtk-greeter
 signal-desktop
 slurp
 spotify
