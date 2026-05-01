@@ -1,0 +1,67 @@
+#!/bin/bash
+set -euo pipefail
+
+REAL_USER="${SUDO_USER:-${USER:-}}"
+REAL_HOME="$HOME"
+if [[ -n $REAL_USER ]]; then
+  user_home="$(getent passwd "$REAL_USER" | cut -d: -f6 || true)"
+  if [[ -n $user_home ]]; then
+    REAL_HOME="$user_home"
+  fi
+fi
+
+COLORS_FILE="$REAL_HOME/.config/omarchy/current/theme/colors.toml"
+LIGHT_MODE_FILE="$REAL_HOME/.config/omarchy/current/theme/light.mode"
+
+toml_value() {
+  local key="$1"
+  local file="$2"
+  awk -F= -v key="$key" '
+    $0 ~ "^[[:space:]]*" key "[[:space:]]*=" {
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2)
+      gsub(/^"|"$/, "", $2)
+      print $2
+      exit
+    }
+  ' "$file" 2>/dev/null
+}
+
+# Tuigreet themes are ANSI color names, so we map Omarchy themes by mode.
+theme_string_from_mode() {
+  local mode="$1"
+  if [[ $mode == "light" ]]; then
+    printf '%s' "text=black;time=blue;container=gray;border=blue;title=blue;prompt=blue;input=black;action=black;button=magenta;greet=black"
+  else
+    printf '%s' "text=white;time=cyan;container=black;border=cyan;title=cyan;prompt=cyan;input=white;action=white;button=yellow;greet=white"
+  fi
+}
+
+session_cmd="start-hyprland"
+if [[ -f $COLORS_FILE ]]; then
+  parsed_session_cmd="$(toml_value login_session_command "$COLORS_FILE" || true)"
+  if [[ -n $parsed_session_cmd ]]; then
+    session_cmd="$parsed_session_cmd"
+  fi
+fi
+
+theme_mode="dark"
+if [[ -f $LIGHT_MODE_FILE ]]; then
+  theme_mode="light"
+fi
+tuigreet_theme="$(theme_string_from_mode "$theme_mode")"
+
+sudo install -d -m 0755 /etc/greetd
+sudo install -d -m 0755 /var/cache/tuigreet
+sudo chown greeter:greeter /var/cache/tuigreet
+
+cat <<EOF | sudo tee /etc/greetd/config.toml >/dev/null
+[terminal]
+vt = 1
+
+[default_session]
+command = "tuigreet --time --remember --remember-user-session --asterisks --user-menu --cmd $session_cmd --theme '$tuigreet_theme'"
+user = "greeter"
+EOF
+
+echo "Updated greetd + tuigreet config:"
+echo "  /etc/greetd/config.toml"

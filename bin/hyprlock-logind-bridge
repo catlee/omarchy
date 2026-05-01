@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 set -euo pipefail
 
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
@@ -45,19 +45,37 @@ set_locked_hint() {
 }
 
 detect_session_id() {
-  if [ -n "${XDG_SESSION_ID:-}" ]; then
+  if [[ -n ${XDG_SESSION_ID:-} ]]; then
     printf '%s\n' "$XDG_SESSION_ID"
     return 0
   fi
 
-  local uid
+  local uid sid class type state
   uid="$(id -u)"
 
-  # loginctl list-sessions columns: SESSION UID USER SEAT TTY
-  local sid
-  sid="$(loginctl list-sessions --no-legend 2>/dev/null | awk -v uid="$uid" '$2 == uid {print $1; exit}')"
+  while read -r sid; do
+    [[ -n $sid ]] || continue
+    class="$(loginctl show-session "$sid" -p Class --value 2>/dev/null || true)"
+    type="$(loginctl show-session "$sid" -p Type --value 2>/dev/null || true)"
+    state="$(loginctl show-session "$sid" -p State --value 2>/dev/null || true)"
+    if [[ $class == "user" && ( $type == "wayland" || $type == "x11" ) && $state == "active" ]]; then
+      printf '%s\n' "$sid"
+      return 0
+    fi
+  done < <(loginctl list-sessions --no-legend 2>/dev/null | awk -v uid="$uid" '$2 == uid {print $1}')
 
-  if [ -n "$sid" ]; then
+  while read -r sid; do
+    [[ -n $sid ]] || continue
+    class="$(loginctl show-session "$sid" -p Class --value 2>/dev/null || true)"
+    state="$(loginctl show-session "$sid" -p State --value 2>/dev/null || true)"
+    if [[ $class == "user" && $state == "active" ]]; then
+      printf '%s\n' "$sid"
+      return 0
+    fi
+  done < <(loginctl list-sessions --no-legend 2>/dev/null | awk -v uid="$uid" '$2 == uid {print $1}')
+
+  sid="$(loginctl list-sessions --no-legend 2>/dev/null | awk -v uid="$uid" '$2 == uid {print $1; exit}')"
+  if [[ -n $sid ]]; then
     printf '%s\n' "$sid"
     return 0
   fi

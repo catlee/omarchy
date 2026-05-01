@@ -1,6 +1,0 @@
-[Desktop Entry]
-Name=Omarchy (Last Session)
-Comment=Start the session saved in ~/.dmrc
-Exec=/usr/local/lib/omarchy/omarchy-sddm-session-launch
-Type=Application
-DesktopNames=omarchy-last

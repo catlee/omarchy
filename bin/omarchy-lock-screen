@@ -1,24 +1,124 @@
 #!/bin/bash
+set -euo pipefail
 
 # Locks the system via logind, while ensuring 1Password is locked and the screensaver is stopped.
+LOCK_GUARD="/tmp/omarchy-lock-screen.lock"
 
-# In multiuser mode, default lock behavior should hand off to greeter.
-# Derive from system state (SDDM enabled + no autologin) instead of marker files.
-if systemctl is-enabled sddm.service >/dev/null 2>&1 && [[ ! -f /etc/sddm.conf.d/autologin.conf ]]; then
+exec 9>"$LOCK_GUARD"
+if ! flock -n 9; then
+  exit 0
+fi
+
+# Switch-user handoff is explicit (via omarchy-switch-user), not the default lock path.
+if [[ ${OMARCHY_SWITCH_USER:-0} == "1" ]]; then
   SWITCH_USER=true
 else
   SWITCH_USER=false
 fi
 
-# Always lock the current session first via logind.
-if [[ -n "${XDG_SESSION_ID:-}" ]]; then
-  loginctl lock-session "$XDG_SESSION_ID"
+lock_via_logind() {
+  local sid="" uid class type state
+
+  if [[ -n ${XDG_SESSION_ID:-} ]]; then
+    sid="$XDG_SESSION_ID"
+  else
+    uid="$(id -u)"
+
+    while read -r sid; do
+      [[ -n $sid ]] || continue
+      class="$(loginctl show-session "$sid" -p Class --value 2>/dev/null || true)"
+      type="$(loginctl show-session "$sid" -p Type --value 2>/dev/null || true)"
+      state="$(loginctl show-session "$sid" -p State --value 2>/dev/null || true)"
+      if [[ $class == "user" && ( $type == "wayland" || $type == "x11" ) && $state == "active" ]]; then
+        break
+      fi
+      sid=""
+    done < <(loginctl list-sessions --no-legend 2>/dev/null | awk -v uid="$uid" '$2 == uid {print $1}')
+
+    if [[ -z $sid ]]; then
+      sid="$(loginctl list-sessions --no-legend 2>/dev/null | awk -v uid="$uid" '$2 == uid {print $1; exit}' || true)"
+    fi
+  fi
+
+  if [[ -n $sid ]] && loginctl lock-session "$sid" >/dev/null 2>&1; then
+    return 0
+  fi
+
+  if loginctl lock-session >/dev/null 2>&1; then
+    return 0
+  fi
+
+  return 1
+}
+
+detect_session_id() {
+  local sid="" uid class type state
+
+  if [[ -n ${XDG_SESSION_ID:-} ]]; then
+    sid="$XDG_SESSION_ID"
+  else
+    uid="$(id -u)"
+    while read -r sid; do
+      [[ -n $sid ]] || continue
+      class="$(loginctl show-session "$sid" -p Class --value 2>/dev/null || true)"
+      type="$(loginctl show-session "$sid" -p Type --value 2>/dev/null || true)"
+      state="$(loginctl show-session "$sid" -p State --value 2>/dev/null || true)"
+      if [[ $class == "user" && ( $type == "wayland" || $type == "x11" ) && $state == "active" ]]; then
+        break
+      fi
+      sid=""
+    done < <(loginctl list-sessions --no-legend 2>/dev/null | awk -v uid="$(id -u)" '$2 == uid {print $1}')
+  fi
+
+  printf '%s\n' "$sid"
+}
+
+lock_via_hyprlock_fallback() {
+  if pgrep -u "$(id -u)" -x hyprlock >/dev/null 2>&1; then
+    return 0
+  fi
+
+  if omarchy-cmd-present hyprlock; then
+    hyprlock >/dev/null 2>&1 &
+    disown || true
+    return 0
+  fi
+
+  return 1
+}
+
+BRIDGE_ACTIVE=false
+if systemctl --user is-active --quiet hyprlock-logind-bridge.service; then
+  BRIDGE_ACTIVE=true
+fi
+
+SESSION_ID_CURRENT="$(detect_session_id || true)"
+SESSION_LOCKED_HINT=""
+if [[ -n $SESSION_ID_CURRENT ]]; then
+  SESSION_LOCKED_HINT="$(loginctl show-session "$SESSION_ID_CURRENT" -p LockedHint --value 2>/dev/null || true)"
+fi
+
+# Avoid double-launch races:
+# - bridge active: logind signal triggers hyprlock
+# - bridge inactive: launch hyprlock directly
+if [[ $BRIDGE_ACTIVE == "true" ]]; then
+  if [[ $SESSION_LOCKED_HINT != "yes" ]]; then
+    if ! lock_via_logind; then
+      lock_via_hyprlock_fallback || true
+    fi
+  fi
+
+  # Safety fallback: if logind lock did not result in a visible lock UI, start hyprlock.
+  sleep 0.25
+  if ! pgrep -u "$(id -u)" -x hyprlock >/dev/null 2>&1; then
+    lock_via_hyprlock_fallback || true
+  fi
 else
-  loginctl lock-session
+  lock_via_hyprlock_fallback || true
 fi
 
 # Set keyboard layout to default (first layout)
-hyprctl switchxkblayout all 0 > /dev/null 2>&1
+hyprctl switchxkblayout all 0 > /dev/null 2>&1 || true
 
 # Ensure 1password is locked
 if pgrep -x "1password" >/dev/null; then
@@ -26,56 +126,48 @@ if pgrep -x "1password" >/dev/null; then
 fi
 
 # Avoid running screensaver when locked
-pkill -f org.omarchy.screensaver
+pkill -f org.omarchy.screensaver || true
 
-if [[ "$SWITCH_USER" == "true" ]]; then
-  # Hand off to SDDM greeter so another user can log in.
+if [[ $SWITCH_USER == "true" ]]; then
+  # Hand off to an active greeter session so another user can log in.
   DID_HANDOFF=false
-  SDDM_SESSION_ID=""
-  SDDM_GREETER_VT=""
-  SDDM_SEAT_PATH="/org/freedesktop/DisplayManager/Seat0"
+  GREETER_SESSION_ID=""
+  GREETER_VT=""
 
-  if [[ -n "${XDG_SESSION_ID:-}" ]]; then
-    seat_name=$(loginctl show-session "${XDG_SESSION_ID:-}" -p Seat --value 2>/dev/null || true)
-    if [[ -n "$seat_name" ]]; then
-      seat_number="${seat_name#seat}"
-      if [[ -n "$seat_number" ]]; then
-        SDDM_SEAT_PATH="/org/freedesktop/DisplayManager/Seat$seat_number"
-      fi
+  if omarchy-cmd-present busctl \
+    && busctl --system tree org.freedesktop.DisplayManager >/dev/null 2>&1; then
+    # SDDM-compatible fast path.
+    if busctl --system call \
+        org.freedesktop.DisplayManager \
+        /org/freedesktop/DisplayManager/Seat0 \
+        org.freedesktop.DisplayManager.Seat \
+        SwitchToGreeter >/dev/null 2>&1; then
+      DID_HANDOFF=true
     fi
   fi
 
-  # Primary path: ask SDDM over DBus to switch to the greeter.
-  if busctl --system call \
-      org.freedesktop.DisplayManager \
-      "$SDDM_SEAT_PATH" \
-      org.freedesktop.DisplayManager.Seat \
-      SwitchToGreeter >/dev/null 2>&1; then
-    DID_HANDOFF=true
-  fi
-
-  # Find an already-running SDDM greeter session.
+  # Find an already-running greeter session.
   while read -r sid; do
-    [[ -n "$sid" ]] || continue
+    [[ -n $sid ]] || continue
     session_name=$(loginctl show-session "$sid" -p Name --value 2>/dev/null || true)
     session_class=$(loginctl show-session "$sid" -p Class --value 2>/dev/null || true)
-    if [[ "$session_name" == "sddm" && "$session_class" == "greeter" ]]; then
-      SDDM_SESSION_ID="$sid"
-      SDDM_GREETER_VT=$(loginctl show-session "$sid" -p VTNr --value 2>/dev/null || true)
+    if [[ $session_class == "greeter" ]]; then
+      GREETER_SESSION_ID="$sid"
+      GREETER_VT=$(loginctl show-session "$sid" -p VTNr --value 2>/dev/null || true)
       break
     fi
   done < <(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}')
 
   # Fallback: activate the greeter session directly.
-  if [[ "$DID_HANDOFF" != "true" ]] && [[ -n "$SDDM_SESSION_ID" ]]; then
-    if loginctl activate "$SDDM_SESSION_ID" >/dev/null 2>&1; then
+  if [[ $DID_HANDOFF != "true" ]] && [[ -n $GREETER_SESSION_ID ]]; then
+    if loginctl activate "$GREETER_SESSION_ID" >/dev/null 2>&1; then
       DID_HANDOFF=true
     fi
   fi
 
   # Fallback: switch to greeter VT directly when available.
-  if [[ "$DID_HANDOFF" != "true" ]]; then
-    if [[ -n "$SDDM_GREETER_VT" ]] && sudo -n chvt "$SDDM_GREETER_VT" >/dev/null 2>&1; then
+  if [[ $DID_HANDOFF != "true" ]]; then
+    if [[ -n $GREETER_VT ]] && sudo -n chvt "$GREETER_VT" >/dev/null 2>&1; then
       DID_HANDOFF=true
     fi
   fi

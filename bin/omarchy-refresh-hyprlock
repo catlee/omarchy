@@ -2,7 +2,7 @@
 
 # Overwrite the user config for hyprlock with the Omarchy default.
 
-omarchy-refresh-config hypr/hyprlock.conf
+omarchy-refresh-config hypr/hyprlock.conf >/dev/null 2>&1
 
 if omarchy-cmd-present omarchy-refresh-hyprlock-logind-bridge; then
   omarchy-refresh-hyprlock-logind-bridge || true
