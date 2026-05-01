@@ -138,3 +138,7 @@ fi
 
 sudo rm -rf "$TARGET_DIR"
 sudo cp -r "$render_dir" "$TARGET_DIR"
+
+echo "Updated SDDM theme files in $TARGET_DIR"
+echo "To apply to an already-running greeter, restart SDDM:"
+echo "  sudo systemctl restart sddm.service"

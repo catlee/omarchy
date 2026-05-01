@@ -1,5 +1,7 @@
 # Install omarchy SDDM theme
 omarchy-refresh-sddm
+omarchy-refresh-sddm-sessions
+omarchy-refresh-sddm-pam
 
 # Setup SDDM login service
 sudo mkdir -p /etc/sddm.conf.d
@@ -7,7 +9,7 @@ if [[ ! -f /etc/sddm.conf.d/autologin.conf ]]; then
   cat <<EOF | sudo tee /etc/sddm.conf.d/autologin.conf
 [Autologin]
 User=$USER
-Session=hyprland-uwsm
+Session=omarchy-last
 
 [Theme]
 Current=omarchy

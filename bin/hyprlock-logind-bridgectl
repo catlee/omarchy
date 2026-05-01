@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+Usage: hyprlock-logind-bridgectl <lock|unlock|switch-user|status>
+USAGE
+}
+
+require_session() {
+  if [ -z "${XDG_SESSION_ID:-}" ]; then
+    echo "XDG_SESSION_ID is not set; cannot determine current session" >&2
+    exit 1
+  fi
+}
+
+cmd_lock() {
+  require_session
+  loginctl lock-session "$XDG_SESSION_ID"
+}
+
+cmd_unlock() {
+  require_session
+  loginctl unlock-session "$XDG_SESSION_ID"
+}
+
+cmd_switch_user() {
+  require_session
+  loginctl lock-session "$XDG_SESSION_ID"
+
+  if command -v dm-tool >/dev/null 2>&1; then
+    exec dm-tool switch-to-greeter
+  fi
+
+  if command -v qdbus >/dev/null 2>&1 && qdbus org.freedesktop.DisplayManager >/dev/null 2>&1; then
+    # SDDM backend
+    if qdbus org.freedesktop.DisplayManager /org/freedesktop/DisplayManager org.freedesktop.DisplayManager.SwitchToGreeter >/dev/null 2>&1; then
+      exit 0
+    fi
+  fi
+
+  if command -v loginctl >/dev/null 2>&1 && loginctl seat-status seat0 >/dev/null 2>&1; then
+    # greetd-compatible fallback in environments that use seat activation via VT switch.
+    # We avoid hard-coding a specific DM service; this is best-effort only.
+    echo "No direct greeter activation backend detected (dm-tool/SDDM unavailable). Session was locked." >&2
+    echo "If using greetd or another DM, configure a local backend command in this script." >&2
+    exit 1
+  fi
+
+  echo "Unsupported display manager backend. Session was locked." >&2
+  exit 1
+}
+
+cmd_status() {
+  local unit="hyprlock-logind-bridge.service"
+  if systemctl --user is-active --quiet "$unit"; then
+    echo "$unit: active"
+  else
+    echo "$unit: inactive"
+  fi
+
+  if [ -n "${XDG_SESSION_ID:-}" ]; then
+    echo "session: $XDG_SESSION_ID"
+    local locked_hint type seat
+    locked_hint="$(loginctl show-session "$XDG_SESSION_ID" -p LockedHint --value 2>/dev/null || true)"
+    type="$(loginctl show-session "$XDG_SESSION_ID" -p Type --value 2>/dev/null || true)"
+    seat="$(loginctl show-session "$XDG_SESSION_ID" -p Seat --value 2>/dev/null || true)"
+    echo "locked_hint: ${locked_hint:-unknown}"
+    echo "type: ${type:-unknown}"
+    echo "seat: ${seat:-unknown}"
+  else
+    echo "session: unknown (XDG_SESSION_ID unset)"
+  fi
+}
+
+main() {
+  [ $# -eq 1 ] || {
+    usage >&2
+    exit 1
+  }
+
+  case "$1" in
+    lock) cmd_lock ;;
+    unlock) cmd_unlock ;;
+    switch-user) cmd_switch_user ;;
+    status) cmd_status ;;
+    -h|--help|help) usage ;;
+    *)
+      usage >&2
+      exit 1
+      ;;
+  esac
+}
+
+main "$@"

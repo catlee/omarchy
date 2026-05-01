@@ -22,6 +22,21 @@ if command -v omarchy-refresh-sddm >/dev/null 2>&1; then
   omarchy-refresh-sddm
 fi
 
+if command -v omarchy-refresh-sddm-sessions >/dev/null 2>&1; then
+  echo "Installing Omarchy SDDM session wrapper"
+  omarchy-refresh-sddm-sessions
+fi
+
+if command -v omarchy-refresh-sddm-pam >/dev/null 2>&1; then
+  echo "Installing Omarchy SDDM PAM hook"
+  omarchy-refresh-sddm-pam
+fi
+
+if command -v omarchy-refresh-hyprlock-logind-bridge >/dev/null 2>&1; then
+  echo "Installing hyprlock logind bridge user service"
+  omarchy-refresh-hyprlock-logind-bridge
+fi
+
 echo "Disabling SDDM autologin"
 sudo rm -f /etc/sddm.conf.d/autologin.conf
 

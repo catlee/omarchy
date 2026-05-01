@@ -23,8 +23,13 @@ Rectangle {
             return sessionModel.lastIndex
         for (var i = 0; i < sessionModel.rowCount(); i++) {
             var name = (sessionModel.data(sessionModel.index(i, 0), Qt.DisplayRole) || "").toString()
-            if (name.indexOf("uwsm") !== -1)
+            if (name.indexOf("Omarchy (Last Session)") !== -1)
                 return i
+        }
+        for (var j = 0; j < sessionModel.rowCount(); j++) {
+            var fallback = (sessionModel.data(sessionModel.index(j, 0), Qt.DisplayRole) || "").toString()
+            if (fallback.indexOf("uwsm") !== -1)
+                return j
         }
         return 0
     }
@@ -142,13 +147,23 @@ Rectangle {
                         text: "user"
                         color: "{{ sddm_faint }}"
                         font.family: root.themeFont
-                        font.pixelSize: 12
+                        font.pixelSize: 16
                     }
-                    Text {
-                        text: "‹"
-                        color: "{{ sddm_muted }}"
-                        font.family: root.themeFont
-                        font.pixelSize: 15
+                    Rectangle {
+                        width: 44
+                        height: 44
+                        radius: 4
+                        color: "{{ sddm_inner_panel_bg }}"
+                        border.color: "{{ sddm_border }}"
+                        border.width: 1
+
+                        Text {
+                            text: "‹"
+                            color: "{{ sddm_muted }}"
+                            font.family: root.themeFont
+                            font.pixelSize: 24
+                            anchors.centerIn: parent
+                        }
 
                         MouseArea {
                             anchors.fill: parent
@@ -156,17 +171,37 @@ Rectangle {
                             cursorShape: Qt.PointingHandCursor
                         }
                     }
-                    Text {
-                        text: root.currentUser.length > 0 ? root.currentUser : "user"
-                        color: "{{ sddm_foreground }}"
-                        font.family: root.themeFont
-                        font.pixelSize: 15
+                    Rectangle {
+                        width: 280
+                        height: 24
+                        color: "transparent"
+
+                        Text {
+                            text: root.currentUser.length > 0 ? root.currentUser : "user"
+                            color: "{{ sddm_foreground }}"
+                            font.family: root.themeFont
+                            font.pixelSize: 16
+                            anchors.centerIn: parent
+                            elide: Text.ElideRight
+                            width: parent.width
+                            horizontalAlignment: Text.AlignHCenter
+                        }
                     }
-                    Text {
-                        text: "›"
-                        color: "{{ sddm_muted }}"
-                        font.family: root.themeFont
-                        font.pixelSize: 15
+                    Rectangle {
+                        width: 44
+                        height: 44
+                        radius: 4
+                        color: "{{ sddm_inner_panel_bg }}"
+                        border.color: "{{ sddm_border }}"
+                        border.width: 1
+
+                        Text {
+                            text: "›"
+                            color: "{{ sddm_muted }}"
+                            font.family: root.themeFont
+                            font.pixelSize: 24
+                            anchors.centerIn: parent
+                        }
 
                         MouseArea {
                             anchors.fill: parent
@@ -195,7 +230,7 @@ Rectangle {
                             text: "\uf023"
                             color: "{{ sddm_muted }}"
                             font.family: root.themeFont
-                            font.pixelSize: 18
+                            font.pixelSize: 22
                             anchors.verticalCenter: parent.verticalCenter
                         }
 
@@ -206,7 +241,7 @@ Rectangle {
                             verticalAlignment: TextInput.AlignVCenter
                             echoMode: TextInput.Password
                             font.family: root.themeFont
-                            font.pixelSize: 17
+                            font.pixelSize: 21
                             font.letterSpacing: 0.8
                             passwordCharacter: "\u2022"
                             color: "{{ sddm_foreground }}"
@@ -241,7 +276,7 @@ Rectangle {
                     text: ""
                     color: "{{ sddm_error }}"
                     font.family: root.themeFont
-                    font.pixelSize: 14
+                    font.pixelSize: 18
                     wrapMode: Text.Wrap
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
@@ -251,7 +286,7 @@ Rectangle {
                     text: "ENTER to login"
                     color: "{{ sddm_faint }}"
                     font.family: root.themeFont
-                    font.pixelSize: 12
+                    font.pixelSize: 16
                     anchors.horizontalCenter: parent.horizontalCenter
                 }
             }
@@ -268,13 +303,23 @@ Rectangle {
             text: "session"
             color: "{{ sddm_faint }}"
             font.family: root.themeFont
-            font.pixelSize: 11
+            font.pixelSize: 16
         }
-        Text {
-            text: "‹"
-            color: "{{ sddm_muted }}"
-            font.family: root.themeFont
-            font.pixelSize: 15
+        Rectangle {
+            width: 44
+            height: 44
+            radius: 4
+            color: "{{ sddm_inner_panel_bg }}"
+            border.color: "{{ sddm_border }}"
+            border.width: 1
+
+            Text {
+                text: "‹"
+                color: "{{ sddm_muted }}"
+                font.family: root.themeFont
+                font.pixelSize: 24
+                anchors.centerIn: parent
+            }
 
             MouseArea {
                 anchors.fill: parent
@@ -282,17 +327,37 @@ Rectangle {
                 cursorShape: Qt.PointingHandCursor
             }
         }
-        Text {
-            text: root.sessionName(root.sessionIndex).length > 0 ? root.sessionName(root.sessionIndex) : "default"
-            color: "{{ sddm_muted }}"
-            font.family: root.themeFont
-            font.pixelSize: 11
+        Rectangle {
+            width: 320
+            height: 24
+            color: "transparent"
+
+            Text {
+                text: root.sessionName(root.sessionIndex).length > 0 ? root.sessionName(root.sessionIndex) : "default"
+                color: "{{ sddm_muted }}"
+                font.family: root.themeFont
+                font.pixelSize: 16
+                anchors.centerIn: parent
+                elide: Text.ElideRight
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+            }
         }
-        Text {
-            text: "›"
-            color: "{{ sddm_muted }}"
-            font.family: root.themeFont
-            font.pixelSize: 15
+        Rectangle {
+            width: 44
+            height: 44
+            radius: 4
+            color: "{{ sddm_inner_panel_bg }}"
+            border.color: "{{ sddm_border }}"
+            border.width: 1
+
+            Text {
+                text: "›"
+                color: "{{ sddm_muted }}"
+                font.family: root.themeFont
+                font.pixelSize: 24
+                anchors.centerIn: parent
+            }
 
             MouseArea {
                 anchors.fill: parent

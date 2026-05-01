@@ -1,0 +1,6 @@
+#!/bin/bash
+
+# Hand off to multiuser greeter safely.
+# We lock first, then activate an existing SDDM greeter session or its VT.
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+exec "$SCRIPT_DIR/omarchy-lock-screen"

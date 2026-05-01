@@ -1,0 +1,26 @@
+#!/bin/bash
+set -euo pipefail
+
+PAM_HOOK_SRC="$OMARCHY_PATH/bin/omarchy-sddm-pam-save-dmrc"
+PAM_HOOK_DEST="/usr/local/lib/omarchy/omarchy-sddm-pam-save-dmrc"
+PAM_LINE="session optional pam_exec.so quiet /usr/local/lib/omarchy/omarchy-sddm-pam-save-dmrc"
+PAM_FILES=(
+  "/etc/pam.d/sddm"
+  "/etc/pam.d/sddm-autologin"
+)
+
+sudo mkdir -p /usr/local/lib/omarchy
+sudo install -m 0755 "$PAM_HOOK_SRC" "$PAM_HOOK_DEST"
+
+for pam_file in "${PAM_FILES[@]}"; do
+  if [[ ! -f "$pam_file" ]]; then
+    continue
+  fi
+
+  if ! sudo grep -qxF "$PAM_LINE" "$pam_file"; then
+    printf "%s\n" "$PAM_LINE" | sudo tee -a "$pam_file" >/dev/null
+  fi
+done
+
+echo "Installed SDDM PAM dmrc hook:"
+echo "  $PAM_HOOK_DEST"

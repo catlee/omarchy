@@ -1,23 +1,20 @@
 #!/bin/bash
 
-# Locks the system using hyprlock, but not before ensuring 1password has also been locked, and the screensaver stopped.
-
-SWITCH_USER=false
-if [[ "${1:-}" == "--switch-user" ]]; then
-  SWITCH_USER=true
-fi
+# Locks the system via logind, while ensuring 1Password is locked and the screensaver is stopped.
 
 # In multiuser mode, default lock behavior should hand off to greeter.
 # Derive from system state (SDDM enabled + no autologin) instead of marker files.
 if systemctl is-enabled sddm.service >/dev/null 2>&1 && [[ ! -f /etc/sddm.conf.d/autologin.conf ]]; then
   SWITCH_USER=true
+else
+  SWITCH_USER=false
 fi
 
-# Lock behavior:
-# - normal lock: use hyprlock
-# - switch-user: let display-manager handoff provide the lock boundary
-if [[ "$SWITCH_USER" != "true" ]]; then
-  pidof hyprlock || hyprlock &
+# Always lock the current session first via logind.
+if [[ -n "${XDG_SESSION_ID:-}" ]]; then
+  loginctl lock-session "$XDG_SESSION_ID"
+else
+  loginctl lock-session
 fi
 
 # Set keyboard layout to default (first layout)
@@ -34,36 +31,52 @@ pkill -f org.omarchy.screensaver
 if [[ "$SWITCH_USER" == "true" ]]; then
   # Hand off to SDDM greeter so another user can log in.
   DID_HANDOFF=false
+  SDDM_SESSION_ID=""
+  SDDM_GREETER_VT=""
+  SDDM_SEAT_PATH="/org/freedesktop/DisplayManager/Seat0"
 
-  # Primary path: ask SDDM directly to switch to greeter.
+  if [[ -n "${XDG_SESSION_ID:-}" ]]; then
+    seat_name=$(loginctl show-session "${XDG_SESSION_ID:-}" -p Seat --value 2>/dev/null || true)
+    if [[ -n "$seat_name" ]]; then
+      seat_number="${seat_name#seat}"
+      if [[ -n "$seat_number" ]]; then
+        SDDM_SEAT_PATH="/org/freedesktop/DisplayManager/Seat$seat_number"
+      fi
+    fi
+  fi
+
+  # Primary path: ask SDDM over DBus to switch to the greeter.
   if busctl --system call \
       org.freedesktop.DisplayManager \
-      /org/freedesktop/DisplayManager/Seat0 \
+      "$SDDM_SEAT_PATH" \
       org.freedesktop.DisplayManager.Seat \
       SwitchToGreeter >/dev/null 2>&1; then
     DID_HANDOFF=true
   fi
 
-  # Fallback: activate an already-running greeter session if one exists.
-  if [[ "$DID_HANDOFF" != "true" ]]; then
-    SDDM_SESSION_ID=$(loginctl list-sessions --no-legend 2>/dev/null | awk '$3=="sddm" && $6=="greeter"{print $1; exit}')
-    if [[ -n "$SDDM_SESSION_ID" ]] && loginctl activate "$SDDM_SESSION_ID" >/dev/null 2>&1; then
+  # Find an already-running SDDM greeter session.
+  while read -r sid; do
+    [[ -n "$sid" ]] || continue
+    session_name=$(loginctl show-session "$sid" -p Name --value 2>/dev/null || true)
+    session_class=$(loginctl show-session "$sid" -p Class --value 2>/dev/null || true)
+    if [[ "$session_name" == "sddm" && "$session_class" == "greeter" ]]; then
+      SDDM_SESSION_ID="$sid"
+      SDDM_GREETER_VT=$(loginctl show-session "$sid" -p VTNr --value 2>/dev/null || true)
+      break
+    fi
+  done < <(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}')
+
+  # Fallback: activate the greeter session directly.
+  if [[ "$DID_HANDOFF" != "true" ]] && [[ -n "$SDDM_SESSION_ID" ]]; then
+    if loginctl activate "$SDDM_SESSION_ID" >/dev/null 2>&1; then
       DID_HANDOFF=true
     fi
   fi
 
-  # Final fallback: switch to VT2 (default SDDM VT in this setup), then try VT1.
+  # Fallback: switch to greeter VT directly when available.
   if [[ "$DID_HANDOFF" != "true" ]]; then
-    for tty in 2 1; do
-      if sudo -n chvt "$tty" >/dev/null 2>&1; then
-        DID_HANDOFF=true
-        break
-      fi
-    done
-  fi
-
-  # If we couldn't hand off, still lock current session.
-  if [[ "$DID_HANDOFF" != "true" ]]; then
-    pidof hyprlock || hyprlock &
+    if [[ -n "$SDDM_GREETER_VT" ]] && sudo -n chvt "$SDDM_GREETER_VT" >/dev/null 2>&1; then
+      DID_HANDOFF=true
+    fi
   fi
 fi

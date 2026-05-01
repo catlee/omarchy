@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+PID_FILE="$RUNTIME_DIR/hyprlock-logind-bridge.hyprlock.pid"
+LOG_TAG="hyprlock-logind-bridge"
+
+log() {
+  printf '%s: %s\n' "$LOG_TAG" "$*"
+}
+
+require_cmd() {
+  command -v "$1" >/dev/null 2>&1 || {
+    log "missing dependency: $1"
+    exit 1
+  }
+}
+
+is_pid_running() {
+  local pid="$1"
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+read_stored_pid() {
+  if [ -f "$PID_FILE" ]; then
+    cat "$PID_FILE" 2>/dev/null || true
+  fi
+}
+
+clear_stored_pid() {
+  rm -f "$PID_FILE"
+}
+
+store_pid() {
+  printf '%s\n' "$1" >"$PID_FILE"
+}
+
+set_locked_hint() {
+  local value="$1"
+  if ! busctl call --system org.freedesktop.login1 "$SESSION_PATH" org.freedesktop.login1.Session SetLockedHint b "$value" >/dev/null 2>&1; then
+    log "failed to call SetLockedHint($value)"
+    return 1
+  fi
+  log "SetLockedHint($value) called"
+}
+
+detect_session_id() {
+  if [ -n "${XDG_SESSION_ID:-}" ]; then
+    printf '%s\n' "$XDG_SESSION_ID"
+    return 0
+  fi
+
+  local uid
+  uid="$(id -u)"
+
+  # loginctl list-sessions columns: SESSION UID USER SEAT TTY
+  local sid
+  sid="$(loginctl list-sessions --no-legend 2>/dev/null | awk -v uid="$uid" '$2 == uid {print $1; exit}')"
+
+  if [ -n "$sid" ]; then
+    printf '%s\n' "$sid"
+    return 0
+  fi
+
+  return 1
+}
+
+get_session_prop() {
+  local prop="$1"
+  loginctl show-session "$SESSION_ID" -p "$prop" --value 2>/dev/null || true
+}
+
+spawn_hyprlock() {
+  if ! command -v hyprlock >/dev/null 2>&1; then
+    log "hyprlock not found in PATH"
+    return 1
+  fi
+
+  hyprlock &
+  local pid=$!
+  store_pid "$pid"
+  log "started hyprlock (pid=$pid)"
+  set_locked_hint true || true
+}
+
+terminate_hyprlock() {
+  local pid
+  pid="$(read_stored_pid || true)"
+
+  if [ -n "$pid" ] && is_pid_running "$pid"; then
+    kill -TERM "$pid" 2>/dev/null || true
+    log "terminated hyprlock (pid=$pid)"
+    clear_stored_pid
+  else
+    clear_stored_pid
+    # Fallback: kill same-user hyprlock processes if any
+    if pgrep -u "$(id -u)" -x hyprlock >/dev/null 2>&1; then
+      pkill -TERM -u "$(id -u)" -x hyprlock || true
+      log "terminated fallback same-user hyprlock process(es)"
+    else
+      log "no hyprlock process to terminate"
+    fi
+  fi
+
+  set_locked_hint false || true
+}
+
+handle_lock() {
+  local pid
+  pid="$(read_stored_pid || true)"
+
+  if [ -n "$pid" ] && is_pid_running "$pid"; then
+    log "lock signal received; hyprlock already running (pid=$pid)"
+    return 0
+  fi
+
+  if pgrep -u "$(id -u)" -x hyprlock >/dev/null 2>&1; then
+    local running
+    running="$(pgrep -u "$(id -u)" -x hyprlock | head -n1 || true)"
+    if [ -n "$running" ]; then
+      store_pid "$running"
+      log "lock signal received; adopting existing hyprlock (pid=$running)"
+      set_locked_hint true || true
+      return 0
+    fi
+  fi
+
+  spawn_hyprlock
+}
+
+cleanup() {
+  clear_stored_pid
+}
+
+main() {
+  require_cmd loginctl
+  require_cmd busctl
+
+  SESSION_ID="$(detect_session_id || true)"
+  if [ -z "$SESSION_ID" ]; then
+    log "failed to detect current session"
+    exit 1
+  fi
+
+  SESSION_PATH="$(get_session_prop ObjectPath)"
+  SESSION_SEAT="$(get_session_prop Seat)"
+  SESSION_TYPE="$(get_session_prop Type)"
+
+  if [ -z "$SESSION_PATH" ]; then
+    # Fallback session object path format
+    SESSION_PATH="/org/freedesktop/login1/session/$SESSION_ID"
+  fi
+
+  log "Detected session: $SESSION_ID"
+  log "Detected seat: ${SESSION_SEAT:-unknown}"
+  log "Detected type: ${SESSION_TYPE:-unknown}"
+
+  trap cleanup EXIT
+
+  if command -v gdbus >/dev/null 2>&1; then
+    gdbus monitor --system --dest org.freedesktop.login1 --object-path "$SESSION_PATH" 2>/dev/null |
+      while IFS= read -r line; do
+        case "$line" in
+          *"member=Lock"*)
+            handle_lock
+            ;;
+          *"member=Unlock"*)
+            terminate_hyprlock
+            ;;
+        esac
+      done
+  else
+    # Fallback monitor when gdbus is unavailable
+    busctl monitor --system org.freedesktop.login1 2>/dev/null |
+      while IFS= read -r line; do
+        case "$line" in
+          *"$SESSION_PATH"*"member=Lock"*)
+            handle_lock
+            ;;
+          *"$SESSION_PATH"*"member=Unlock"*)
+            terminate_hyprlock
+            ;;
+        esac
+      done
+  fi
+}
+
+main "$@"

@@ -1,0 +1,19 @@
+#!/bin/bash
+set -euo pipefail
+
+DMRC_FILE="$HOME/.dmrc"
+DEFAULT_SESSION_ID="hyprland-uwsm.desktop"
+session_id="${1:-${OMARCHY_SDDM_ACTUAL_SESSION_ID:-}}"
+
+if [[ -z "$session_id" ]]; then
+  session_id="$DEFAULT_SESSION_ID"
+fi
+
+if [[ $session_id != *.desktop ]]; then
+  session_id="$session_id.desktop"
+fi
+
+cat >"$DMRC_FILE" <<EOF
+[Desktop]
+Session=$session_id
+EOF

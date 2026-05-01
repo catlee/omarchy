@@ -1,0 +1,18 @@
+#!/bin/bash
+set -euo pipefail
+
+SESSION_ID="omarchy-last.desktop"
+SESSION_SRC="$OMARCHY_PATH/default/sddm/$SESSION_ID"
+SESSION_DEST="/usr/share/wayland-sessions/$SESSION_ID"
+LAUNCHER_SRC="$OMARCHY_PATH/bin/omarchy-sddm-session-launch"
+LAUNCHER_DEST="/usr/local/lib/omarchy/omarchy-sddm-session-launch"
+SAVE_SRC="$OMARCHY_PATH/bin/omarchy-sddm-session-save"
+SAVE_DEST="/usr/local/lib/omarchy/omarchy-sddm-session-save"
+
+sudo mkdir -p /usr/local/lib/omarchy
+sudo install -m 0755 "$LAUNCHER_SRC" "$LAUNCHER_DEST"
+sudo install -m 0755 "$SAVE_SRC" "$SAVE_DEST"
+sudo install -m 0644 "$SESSION_SRC" "$SESSION_DEST"
+
+echo "Installed SDDM session wrapper:"
+echo "  $SESSION_DEST"
