@@ -1,0 +1,37 @@
+#!/bin/bash
+set -euo pipefail
+
+usage() {
+  echo "dm-tool compatibility shim for Omarchy/greetd"
+  echo "Supported commands:"
+  echo "  lock"
+  echo "  switch-to-greeter"
+  echo "  switch-to-user <user> [session]"
+}
+
+cmd="${1:-}"
+
+case "$cmd" in
+lock)
+  if omarchy-cmd-present cinnamon-screensaver-command >/dev/null 2>&1; then
+    exec cinnamon-screensaver-command --lock
+  fi
+  exec omarchy-lock-screen
+  ;;
+switch-to-greeter)
+  exec omarchy-switch-user
+  ;;
+switch-to-user)
+  # greetd is user-driven at the greeter, so switch-user maps to greeter handoff.
+  exec omarchy-switch-user
+  ;;
+-h|--help|help|"")
+  usage
+  exit 0
+  ;;
+*)
+  echo "Unsupported dm-tool command: $cmd" >&2
+  usage >&2
+  exit 1
+  ;;
+esac
