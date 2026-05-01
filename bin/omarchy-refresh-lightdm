@@ -1,9 +1,50 @@
 #!/bin/bash
 set -euo pipefail
 
+REAL_USER="${SUDO_USER:-${USER:-}}"
+REAL_HOME="$HOME"
+if [[ -n $REAL_USER ]]; then
+  user_home="$(getent passwd "$REAL_USER" | cut -d: -f6 || true)"
+  if [[ -n $user_home ]]; then
+    REAL_HOME="$user_home"
+  fi
+fi
+
+COLORS_FILE="$REAL_HOME/.config/omarchy/current/theme/colors.toml"
+LIGHT_MODE_FILE="$REAL_HOME/.config/omarchy/current/theme/light.mode"
+ICONS_THEME_FILE="$REAL_HOME/.config/omarchy/current/theme/icons.theme"
+CURRENT_BACKGROUND_LINK="$REAL_HOME/.config/omarchy/current/background"
+LOGO_SOURCE_USER="$REAL_HOME/.local/share/omarchy/logo.svg"
+LOGO_TARGET="/usr/share/pixmaps/omarchy-logo.svg"
+BACKGROUND_TARGET_DIR="/usr/share/pixmaps"
+BACKGROUND_TARGET_BASE="omarchy-lightdm-background"
+
 LIGHTDM_CONF_DIR="/etc/lightdm/lightdm.conf.d"
 LIGHTDM_CONF_FILE="$LIGHTDM_CONF_DIR/20-omarchy.conf"
-GREETER_CONF_FILE="$LIGHTDM_CONF_DIR/20-omarchy-gtk-greeter.conf"
+GREETER_CONF_FILE="/etc/lightdm/lightdm-gtk-greeter.conf"
+THEME_NAME="Omarchy-LightDM"
+THEME_ROOT="/usr/share/themes/$THEME_NAME"
+THEME_DIR="/usr/share/themes/$THEME_NAME/gtk-3.0"
+GREETER_CSS_FILE="$THEME_DIR/apps/lightdm-gtk-greeter.css"
+GREETER_GTK_CSS_FILE="$THEME_DIR/gtk.css"
+THEME_INDEX_FILE="$THEME_ROOT/index.theme"
+
+toml_value() {
+  local key="$1"
+  local file="$2"
+  awk -F= -v key="$key" '
+    $0 ~ "^[[:space:]]*" key "[[:space:]]*=" {
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2)
+      gsub(/^"|"$/, "", $2)
+      print $2
+      exit
+    }
+  ' "$file" 2>/dev/null
+}
+
+is_hex_color() {
+  [[ $1 =~ ^#[0-9A-Fa-f]{6}$ ]]
+}
 
 sudo install -d -m 0755 "$LIGHTDM_CONF_DIR"
 
@@ -19,14 +60,221 @@ allow-guest=false
 user-session=default
 EOF
 
+background="#1a1b26"
+foreground="#a9b1d6"
+accent="#7aa2f7"
+background_setting="$background"
+if [[ -f $LIGHT_MODE_FILE ]]; then
+  background="#FFFCF0"
+  foreground="#100F0F"
+  accent="#205EA6"
+fi
+
+icon_theme="Yaru"
+if [[ -f $COLORS_FILE ]]; then
+  parsed_background="$(toml_value background "$COLORS_FILE" || true)"
+  parsed_foreground="$(toml_value foreground "$COLORS_FILE" || true)"
+  parsed_accent="$(toml_value accent "$COLORS_FILE" || true)"
+
+  if is_hex_color "$parsed_background"; then
+    background="$parsed_background"
+  fi
+  if is_hex_color "$parsed_foreground"; then
+    foreground="$parsed_foreground"
+  fi
+  if is_hex_color "$parsed_accent"; then
+    accent="$parsed_accent"
+  fi
+fi
+
+if [[ -f $ICONS_THEME_FILE ]]; then
+  parsed_icon_theme="$(head -n 1 "$ICONS_THEME_FILE" | tr -d '\r' || true)"
+  if [[ -n $parsed_icon_theme ]]; then
+    icon_theme="$parsed_icon_theme"
+  fi
+fi
+
+resolved_bg=""
+if [[ -L $CURRENT_BACKGROUND_LINK || -f $CURRENT_BACKGROUND_LINK ]]; then
+  resolved_bg="$(readlink -f "$CURRENT_BACKGROUND_LINK" || true)"
+fi
+if [[ -n $resolved_bg && -f $resolved_bg ]]; then
+  bg_ext="${resolved_bg##*.}"
+  bg_ext="${bg_ext,,}"
+  case "$bg_ext" in
+  jpg|jpeg|png|webp|bmp) ;;
+  *) bg_ext="jpg" ;;
+  esac
+  background_target="$BACKGROUND_TARGET_DIR/$BACKGROUND_TARGET_BASE.$bg_ext"
+  sudo install -d -m 0755 "$BACKGROUND_TARGET_DIR"
+  sudo install -m 0644 "$resolved_bg" "$background_target"
+  background_setting="$background_target"
+fi
+
+if [[ -f $LOGO_SOURCE_USER ]]; then
+  sudo install -d -m 0755 /usr/share/pixmaps
+  sudo install -m 0644 "$LOGO_SOURCE_USER" "$LOGO_TARGET"
+fi
+
+sudo install -d -m 0755 "$THEME_DIR/apps"
+
+cat <<EOF | sudo tee "$THEME_INDEX_FILE" >/dev/null
+[Desktop Entry]
+Type=X-GNOME-Metatheme
+Name=$THEME_NAME
+Comment=Omarchy LightDM Greeter Theme
+
+[X-GNOME-Metatheme]
+GtkTheme=$THEME_NAME
+EOF
+
+cat <<EOF | sudo tee "$GREETER_GTK_CSS_FILE" >/dev/null
+@import url("/usr/share/themes/Adwaita/gtk-3.0/gtk.css");
+@import url("apps/lightdm-gtk-greeter.css");
+EOF
+
+cat <<EOF | sudo tee "$GREETER_CSS_FILE" >/dev/null
+@define-color lightdm_bg_color #000000;
+@define-color lightdm_fg_color #ffffff;
+@define-color theme_selected_bg_color $accent;
+@define-color theme_selected_fg_color #ffffff;
+
+.lightdm-gtk-greeter {
+  background-color: @lightdm_bg_color;
+  color: @lightdm_fg_color;
+}
+
+#panel_window {
+  background-color: alpha(@lightdm_bg_color, 0.86);
+  color: @lightdm_fg_color;
+  border-bottom: 1px solid alpha(@lightdm_fg_color, 0.22);
+}
+
+#panel_window .menubar,
+#panel_window .menubar > .menuitem {
+  background-color: transparent;
+  color: @lightdm_fg_color;
+  padding-left: 8px;
+  padding-right: 8px;
+}
+
+#panel_window menubar,
+#panel_window menubar > menuitem {
+  background-color: transparent;
+  color: @lightdm_fg_color;
+  padding-left: 8px;
+  padding-right: 8px;
+}
+
+#panel_window .menubar > .menuitem > label {
+  padding-left: 6px;
+  padding-right: 6px;
+}
+
+#panel_window label {
+  letter-spacing: 0;
+}
+
+#panel_window .menubar > .menuitem:first-child {
+  padding-right: 18px;
+}
+
+#panel_window .menubar > .menuitem:last-child {
+  padding-left: 18px;
+}
+
+#login_window,
+#shutdown_dialog,
+#restart_dialog {
+  background-color: alpha(@lightdm_bg_color, 0.90);
+  color: @lightdm_fg_color;
+  border: 1px solid alpha(@lightdm_fg_color, 0.45);
+  border-radius: 6px;
+}
+
+#login_window #prompt_entry,
+#login_window .entry,
+#login_window entry,
+entry {
+  background-color: @lightdm_bg_color;
+  background-image: none;
+  color: @lightdm_fg_color;
+  border: 1px solid alpha(@lightdm_fg_color, 0.62);
+  border-radius: 2px;
+  box-shadow: none;
+  padding: 6px 10px;
+  caret-color: @lightdm_fg_color;
+  -gtk-secondary-caret-color: @lightdm_fg_color;
+}
+
+#login_window #prompt_entry:focus,
+#login_window .entry:focus,
+#login_window entry:focus,
+entry:focus {
+  background-image: none;
+  border: 1px solid @lightdm_fg_color;
+  box-shadow: 0 0 0 1px alpha(@lightdm_fg_color, 0.35);
+}
+
+#login_window #prompt_entry:selected,
+#login_window .entry:selected {
+  background-color: @theme_selected_bg_color;
+  color: @theme_selected_fg_color;
+}
+
+/* LightDM GTK greeter specific IDs */
+#prompt_entry {
+  background-color: @lightdm_bg_color;
+  background-image: none;
+  color: @lightdm_fg_color;
+  border: 1px solid alpha(@lightdm_fg_color, 0.75);
+  border-radius: 2px;
+  padding: 8px 10px;
+}
+
+#prompt_entry:focus {
+  background-image: none;
+  border: 1px solid @lightdm_fg_color;
+  box-shadow: 0 0 0 1px alpha(@lightdm_fg_color, 0.35);
+}
+
+#login_button,
+#login_window button {
+  background-color: transparent;
+  background-image: none;
+  color: @lightdm_fg_color;
+  border: 1px solid alpha(@lightdm_fg_color, 0.75);
+  border-radius: 2px;
+  font-weight: 600;
+  padding: 4px 10px;
+}
+
+#login_button:hover,
+#login_window button:hover {
+  background-color: alpha(@lightdm_fg_color, 0.12);
+}
+
+#login_button:focus,
+#login_window button:focus {
+  box-shadow: 0 0 0 1px alpha(@lightdm_fg_color, 0.35);
+}
+EOF
+
 cat <<EOF | sudo tee "$GREETER_CONF_FILE" >/dev/null
 [greeter]
-theme-name=Adwaita-dark
-icon-theme-name=Yaru
+theme-name=$THEME_NAME
+icon-theme-name=$icon_theme
+logo=$LOGO_TARGET
+background=$background_setting
+user-background=false
+indicators=~clock;~spacer;~layout;~session;~power;
+clock-format=%a, %H:%M
 xft-antialias=true
-font-name=Sans 11
+font-name=JetBrainsMono Nerd Font 11
 EOF
 
 echo "Updated LightDM config:"
 echo "  $LIGHTDM_CONF_FILE"
 echo "  $GREETER_CONF_FILE"
+echo "  $GREETER_GTK_CSS_FILE"
+echo "  $GREETER_CSS_FILE"

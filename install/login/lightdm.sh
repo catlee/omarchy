@@ -6,4 +6,5 @@ fi
 omarchy-refresh-lightdm
 
 # Enable LightDM login service.
-sudo systemctl enable lightdm.service
+sudo systemctl disable sddm.service greetd.service >/dev/null 2>&1 || true
+sudo systemctl enable --force lightdm.service
