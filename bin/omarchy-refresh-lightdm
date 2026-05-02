@@ -14,10 +14,23 @@ COLORS_FILE="$REAL_HOME/.config/omarchy/current/theme/colors.toml"
 LIGHT_MODE_FILE="$REAL_HOME/.config/omarchy/current/theme/light.mode"
 ICONS_THEME_FILE="$REAL_HOME/.config/omarchy/current/theme/icons.theme"
 CURRENT_BACKGROUND_LINK="$REAL_HOME/.config/omarchy/current/background"
+OMARCHY_BASE_PATH="${OMARCHY_PATH:-$REAL_HOME/.local/share/omarchy}"
+SPIRAL_ICON_SOURCE="$OMARCHY_BASE_PATH/default/lightdm/omarchy-badge-symbolic.svg"
 LOGO_SOURCE_USER="$REAL_HOME/.local/share/omarchy/logo.svg"
 LOGO_TARGET="/usr/share/pixmaps/omarchy-logo.svg"
 BACKGROUND_TARGET_DIR="/usr/share/pixmaps"
 BACKGROUND_TARGET_BASE="omarchy-lightdm-background"
+SESSION_SRC_DESKTOP="/usr/share/wayland-sessions/hyprland-uwsm.desktop"
+SESSION_OVERRIDE_DIR="/usr/share/wayland-sessions"
+SESSION_OVERRIDE_DESKTOP="$SESSION_OVERRIDE_DIR/hyprland-uwsm.desktop"
+OMARCHY_SESSION_DESKTOP="$SESSION_OVERRIDE_DIR/omarchy.desktop"
+ICON_INSTALL_DIR="/usr/share/icons/hicolor/scalable/apps"
+ICON_NAME="omarchy-logo"
+ICON_TARGET="$ICON_INSTALL_DIR/$ICON_NAME.svg"
+ICON_ALIAS_NAME="omarchy"
+OMARCHY_BADGE_ICON="$ICON_INSTALL_DIR/omarchy_badge-symbolic.svg"
+HYPRLAND_BADGE_ICON="$ICON_INSTALL_DIR/hyprland_badge-symbolic.svg"
+HYPRLAND_UWSM_BADGE_ICON="$ICON_INSTALL_DIR/hyprland-uwsm_badge-symbolic.svg"
 
 LIGHTDM_CONF_DIR="/etc/lightdm/lightdm.conf.d"
 LIGHTDM_CONF_FILE="$LIGHTDM_CONF_DIR/20-omarchy.conf"
@@ -57,7 +70,6 @@ greeter-session=lightdm-gtk-greeter
 greeter-hide-users=false
 greeter-show-manual-login=true
 allow-guest=false
-user-session=default
 EOF
 
 background="#1a1b26"
@@ -115,6 +127,49 @@ if [[ -f $LOGO_SOURCE_USER ]]; then
   sudo install -d -m 0755 /usr/share/pixmaps
   sudo install -m 0644 "$LOGO_SOURCE_USER" "$LOGO_TARGET"
 fi
+
+if [[ ! -f $SPIRAL_ICON_SOURCE ]]; then
+  echo "Missing required icon source: $SPIRAL_ICON_SOURCE" >&2
+  exit 1
+fi
+
+sudo install -d -m 0755 "$ICON_INSTALL_DIR"
+sudo install -m 0644 "$SPIRAL_ICON_SOURCE" "$OMARCHY_BADGE_ICON"
+sudo install -m 0644 "$SPIRAL_ICON_SOURCE" "$HYPRLAND_BADGE_ICON"
+sudo install -m 0644 "$SPIRAL_ICON_SOURCE" "$HYPRLAND_UWSM_BADGE_ICON"
+sudo install -m 0644 "$SPIRAL_ICON_SOURCE" "$ICON_INSTALL_DIR/$ICON_ALIAS_NAME.svg"
+
+if [[ -f $LOGO_SOURCE_USER ]]; then
+  sudo install -d -m 0755 "$ICON_INSTALL_DIR"
+  sudo install -m 0644 "$LOGO_SOURCE_USER" "$ICON_TARGET"
+  if omarchy-cmd-present gtk-update-icon-cache >/dev/null 2>&1; then
+    sudo gtk-update-icon-cache -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
+  fi
+fi
+
+if [[ -f $SESSION_SRC_DESKTOP ]]; then
+  sudo install -d -m 0755 "$SESSION_OVERRIDE_DIR"
+  awk '
+    BEGIN { icon_set=0 }
+    /^Icon=/ { print "Icon="; icon_set=1; next }
+    { print }
+    END {
+      if (!icon_set) {
+        print "Icon="
+      }
+    }
+  ' "$SESSION_SRC_DESKTOP" | sudo tee "$SESSION_OVERRIDE_DESKTOP" >/dev/null
+fi
+
+cat <<EOF | sudo tee "$OMARCHY_SESSION_DESKTOP" >/dev/null
+[Desktop Entry]
+Name=Omarchy
+Comment=Omarchy (UWSM-managed Hyprland session)
+Exec=uwsm start -e -D Hyprland hyprland.desktop
+Type=Application
+DesktopNames=Hyprland
+Icon=
+EOF
 
 sudo install -d -m 0755 "$THEME_DIR/apps"
 
@@ -264,13 +319,14 @@ cat <<EOF | sudo tee "$GREETER_CONF_FILE" >/dev/null
 [greeter]
 theme-name=$THEME_NAME
 icon-theme-name=$icon_theme
-logo=$LOGO_TARGET
 background=$background_setting
 user-background=false
 indicators=~clock;~spacer;~layout;~session;~power;
 clock-format=%a, %H:%M
 xft-antialias=true
 font-name=JetBrainsMono Nerd Font 11
+remember-last-user=true
+remember-last-session=true
 EOF
 
 echo "Updated LightDM config:"

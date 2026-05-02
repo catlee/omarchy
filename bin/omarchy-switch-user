@@ -1,0 +1,28 @@
+#!/bin/bash
+set -euo pipefail
+
+# LightDM fast path.
+if omarchy-cmd-present dm-tool && dm-tool switch-to-greeter >/dev/null 2>&1; then
+  exit 0
+fi
+
+# Fallback: activate an existing greeter session if present.
+while read -r sid; do
+  [[ -n $sid ]] || continue
+  session_class="$(loginctl show-session "$sid" -p Class --value 2>/dev/null || true)"
+  if [[ $session_class == "greeter" ]] && loginctl activate "$sid" >/dev/null 2>&1; then
+    exit 0
+  fi
+done < <(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}')
+
+# Final fallback: jump to common display-manager VTs.
+for tty in 1 2 3; do
+  if sudo -n chvt "$tty" >/dev/null 2>&1; then
+    exit 0
+  fi
+done
+
+# If handoff failed, at least lock the current session.
+omarchy-lock-screen
+
+exit 1

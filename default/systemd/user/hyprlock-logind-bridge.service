@@ -1,0 +1,10 @@
+[Unit]
+Description=Logind to hyprlock bridge
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/hyprlock-logind-bridge
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

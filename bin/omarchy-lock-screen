@@ -2,8 +2,25 @@
 
 # Locks the system using hyprlock, but not before ensuring 1password has also been locked, and the screensaver stopped.
 
-# Lock the screen
-pidof hyprlock || hyprlock &
+lock_via_logind() {
+  local sid
+  sid="${XDG_SESSION_ID:-}"
+
+  if [[ -n $sid ]] && loginctl lock-session "$sid" >/dev/null 2>&1; then
+    return 0
+  fi
+
+  if loginctl lock-session >/dev/null 2>&1; then
+    return 0
+  fi
+
+  return 1
+}
+
+# Prefer logind lock so hyprlock-logind-bridge can coordinate lock/unlock with LightDM.
+if ! lock_via_logind; then
+  pidof hyprlock || hyprlock &
+fi
 
 # Set keyboard layout to default (first layout)
 hyprctl switchxkblayout all 0 > /dev/null 2>&1
