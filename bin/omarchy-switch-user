@@ -1,28 +1,50 @@
 #!/bin/bash
 set -euo pipefail
+LOG_FILE="/tmp/omarchy-switch-user.log"
+
+log() {
+  printf '%s [pid:%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$$" "$*" >> "$LOG_FILE"
+}
+
+log "switch-user invoked"
+
+# Preferred path: bridge-aware switch-user flow (locks session first, then hands off).
+if omarchy-cmd-present hyprlock-logind-bridgectl && hyprlock-logind-bridgectl switch-user >/dev/null 2>&1; then
+  log "hyprlock-logind-bridgectl switch-user succeeded"
+  exit 0
+fi
+log "hyprlock-logind-bridgectl path unavailable or failed"
 
 # LightDM fast path.
 if omarchy-cmd-present dm-tool && dm-tool switch-to-greeter >/dev/null 2>&1; then
+  log "dm-tool switch-to-greeter succeeded"
   exit 0
 fi
+log "dm-tool path unavailable or failed"
 
 # Fallback: activate an existing greeter session if present.
 while read -r sid; do
   [[ -n $sid ]] || continue
   session_class="$(loginctl show-session "$sid" -p Class --value 2>/dev/null || true)"
   if [[ $session_class == "greeter" ]] && loginctl activate "$sid" >/dev/null 2>&1; then
+    log "activated greeter session id=$sid"
     exit 0
   fi
 done < <(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}')
+log "no activatable greeter session found"
 
 # Final fallback: jump to common display-manager VTs.
 for tty in 1 2 3; do
   if sudo -n chvt "$tty" >/dev/null 2>&1; then
+    log "chvt fallback succeeded tty=$tty"
     exit 0
   fi
 done
+log "chvt fallback failed"
 
 # If handoff failed, at least lock the current session.
+log "handoff failed; calling omarchy-lock-screen"
 omarchy-lock-screen
 
+log "switch-user failed"
 exit 1

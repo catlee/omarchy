@@ -4,9 +4,10 @@ set -euo pipefail
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 PID_FILE="$RUNTIME_DIR/hyprlock-logind-bridge.hyprlock.pid"
 LOG_TAG="hyprlock-logind-bridge"
+LOG_FILE="/tmp/hyprlock-logind-bridge.log"
 
 log() {
-  printf '%s: %s\n' "$LOG_TAG" "$*"
+  printf '%s [pid:%s] %s: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$$" "$LOG_TAG" "$*" >> "$LOG_FILE"
 }
 
 require_cmd() {
@@ -45,11 +46,6 @@ set_locked_hint() {
 }
 
 detect_session_id() {
-  if [[ -n ${XDG_SESSION_ID:-} ]]; then
-    printf '%s\n' "$XDG_SESSION_ID"
-    return 0
-  fi
-
   local uid sid class type state
   uid="$(id -u)"
 
@@ -64,28 +60,13 @@ detect_session_id() {
     fi
   done < <(loginctl list-sessions --no-legend 2>/dev/null | awk -v uid="$uid" '$2 == uid {print $1}')
 
-  while read -r sid; do
-    [[ -n $sid ]] || continue
-    class="$(loginctl show-session "$sid" -p Class --value 2>/dev/null || true)"
-    state="$(loginctl show-session "$sid" -p State --value 2>/dev/null || true)"
-    if [[ $class == "user" && $state == "active" ]]; then
-      printf '%s\n' "$sid"
-      return 0
-    fi
-  done < <(loginctl list-sessions --no-legend 2>/dev/null | awk -v uid="$uid" '$2 == uid {print $1}')
-
-  sid="$(loginctl list-sessions --no-legend 2>/dev/null | awk -v uid="$uid" '$2 == uid {print $1; exit}')"
-  if [[ -n $sid ]]; then
-    printf '%s\n' "$sid"
-    return 0
-  fi
-
   return 1
 }
 
 get_session_prop() {
-  local prop="$1"
-  loginctl show-session "$SESSION_ID" -p "$prop" --value 2>/dev/null || true
+  local sid="$1"
+  local prop="$2"
+  loginctl show-session "$sid" -p "$prop" --value 2>/dev/null || true
 }
 
 spawn_hyprlock() {
@@ -150,57 +131,175 @@ cleanup() {
   clear_stored_pid
 }
 
+session_id_from_path() {
+  local path="$1"
+  local uid sid obj_path
+  uid="$(id -u)"
+
+  while read -r sid; do
+    [[ -n $sid ]] || continue
+    obj_path="$(loginctl show-session "$sid" -p ObjectPath --value 2>/dev/null || true)"
+    if [[ $obj_path == "$path" ]]; then
+      printf '%s\n' "$sid"
+      return 0
+    fi
+  done < <(loginctl list-sessions --no-legend 2>/dev/null | awk -v uid="$uid" '$2 == uid {print $1}')
+
+  return 1
+}
+
+handle_logind_signal_line() {
+  local line="$1"
+  local path member sid
+
+  [[ $line == *"interface=org.freedesktop.login1.Session"* ]] || return 0
+  [[ $line =~ path=([^;,[:space:]]+) ]] || return 0
+  path="${BASH_REMATCH[1]}"
+
+  if [[ $line =~ member=([A-Za-z]+) ]]; then
+    member="${BASH_REMATCH[1]}"
+  else
+    return 0
+  fi
+
+  sid="$(session_id_from_path "$path" || true)"
+  if [[ -z $sid ]]; then
+    log "ignoring $member for non-user-session path=$path"
+    return 0
+  fi
+
+  SESSION_PATH="$path"
+  case "$member" in
+    Lock)
+      log "received Lock for session=$sid path=$path"
+      handle_lock
+      ;;
+    Unlock)
+      log "received Unlock for session=$sid path=$path"
+      terminate_hyprlock
+      ;;
+  esac
+}
+
+maybe_unlock_from_state() {
+  local sid="$1"
+  local locked_hint state pid
+  [[ -n $sid ]] || return 0
+  pid="$(read_stored_pid || true)"
+
+  if [[ -z $pid ]] || ! is_pid_running "$pid"; then
+    return 0
+  fi
+
+  locked_hint="$(loginctl show-session "$sid" -p LockedHint --value 2>/dev/null || true)"
+  state="$(loginctl show-session "$sid" -p State --value 2>/dev/null || true)"
+
+  if [[ $locked_hint == "no" && $state == "active" ]]; then
+    log "state-check unlock for session=$sid (LockedHint=no, State=active)"
+    terminate_hyprlock
+  fi
+}
+
+current_graphical_sessions() {
+  local uid sid class type
+  uid="$(id -u)"
+  while read -r sid; do
+    [[ -n $sid ]] || continue
+    class="$(loginctl show-session "$sid" -p Class --value 2>/dev/null || true)"
+    type="$(loginctl show-session "$sid" -p Type --value 2>/dev/null || true)"
+    if [[ $class == "user" && ( $type == "wayland" || $type == "x11" ) ]]; then
+      printf '%s\n' "$sid"
+    fi
+  done < <(loginctl list-sessions --no-legend 2>/dev/null | awk -v uid="$uid" '$2 == uid {print $1}')
+}
+
+maybe_lock_or_unlock_from_state() {
+  local sid locked_hint state any_locked
+  any_locked=false
+
+  while read -r sid; do
+    [[ -n $sid ]] || continue
+    locked_hint="$(loginctl show-session "$sid" -p LockedHint --value 2>/dev/null || true)"
+    state="$(loginctl show-session "$sid" -p State --value 2>/dev/null || true)"
+
+    if [[ $locked_hint == "yes" ]]; then
+      SESSION_PATH="$(get_session_prop "$sid" ObjectPath)"
+      if [[ -z $SESSION_PATH ]]; then
+        SESSION_PATH="/org/freedesktop/login1/session/_$sid"
+      fi
+      log "state-check lock for session=$sid (LockedHint=yes, State=${state:-unknown})"
+      handle_lock
+      any_locked=true
+      break
+    fi
+  done < <(current_graphical_sessions)
+
+  if [[ $any_locked != "true" ]]; then
+    maybe_unlock_from_state "$(detect_session_id || true)"
+  fi
+}
+
+debug_session_snapshot() {
+  local uid sid class type state locked_hint
+  uid="$(id -u)"
+
+  while read -r sid; do
+    [[ -n $sid ]] || continue
+    class="$(loginctl show-session "$sid" -p Class --value 2>/dev/null || true)"
+    type="$(loginctl show-session "$sid" -p Type --value 2>/dev/null || true)"
+    state="$(loginctl show-session "$sid" -p State --value 2>/dev/null || true)"
+    locked_hint="$(loginctl show-session "$sid" -p LockedHint --value 2>/dev/null || true)"
+    log "snapshot session=$sid class=${class:-?} type=${type:-?} state=${state:-?} locked=${locked_hint:-?}"
+  done < <(loginctl list-sessions --no-legend 2>/dev/null | awk -v uid="$uid" '$2 == uid {print $1}')
+}
+
 main() {
+  log "bridge start"
   require_cmd loginctl
   require_cmd busctl
 
-  SESSION_ID="$(detect_session_id || true)"
-  if [ -z "$SESSION_ID" ]; then
-    log "failed to detect current session"
-    exit 1
-  fi
+  local current_session_id
+  while true; do
+    current_session_id="$(detect_session_id || true)"
+    if [[ -n $current_session_id ]]; then
+      break
+    fi
+    log "no graphical user session detected yet; waiting"
+    sleep 0.5
+  done
 
-  SESSION_PATH="$(get_session_prop ObjectPath)"
-  SESSION_SEAT="$(get_session_prop Seat)"
-  SESSION_TYPE="$(get_session_prop Type)"
+  SESSION_PATH="$(get_session_prop "$current_session_id" ObjectPath)"
+  SESSION_SEAT="$(get_session_prop "$current_session_id" Seat)"
+  SESSION_TYPE="$(get_session_prop "$current_session_id" Type)"
 
   if [ -z "$SESSION_PATH" ]; then
     # Fallback session object path format
-    SESSION_PATH="/org/freedesktop/login1/session/$SESSION_ID"
+    SESSION_PATH="/org/freedesktop/login1/session/_$current_session_id"
   fi
 
-  log "Detected session: $SESSION_ID"
+  log "Detected session: $current_session_id"
   log "Detected seat: ${SESSION_SEAT:-unknown}"
   log "Detected type: ${SESSION_TYPE:-unknown}"
 
   trap cleanup EXIT
 
   if command -v gdbus >/dev/null 2>&1; then
-    gdbus monitor --system --dest org.freedesktop.login1 --object-path "$SESSION_PATH" 2>/dev/null |
-      while IFS= read -r line; do
-        case "$line" in
-          *"member=Lock"*)
-            handle_lock
-            ;;
-          *"member=Unlock"*)
-            terminate_hyprlock
-            ;;
-        esac
-      done
+    gdbus monitor --system --dest org.freedesktop.login1 2>/dev/null | while IFS= read -r line; do
+      handle_logind_signal_line "$line"
+    done &
   else
-    # Fallback monitor when gdbus is unavailable
-    busctl monitor --system org.freedesktop.login1 2>/dev/null |
-      while IFS= read -r line; do
-        case "$line" in
-          *"$SESSION_PATH"*"member=Lock"*)
-            handle_lock
-            ;;
-          *"$SESSION_PATH"*"member=Unlock"*)
-            terminate_hyprlock
-            ;;
-        esac
-      done
+    busctl monitor --system org.freedesktop.login1 2>/dev/null | while IFS= read -r line; do
+      handle_logind_signal_line "$line"
+    done &
   fi
+
+  while true; do
+    maybe_lock_or_unlock_from_state
+    if (( $(date +%s) % 5 == 0 )); then
+      debug_session_snapshot
+    fi
+    sleep 0.5
+  done
 }
 
 main "$@"

@@ -1,34 +1,98 @@
 #!/bin/bash
 
-# Locks the system using hyprlock, but not before ensuring 1password has also been locked, and the screensaver stopped.
+# Locks the system using logind so lock/unlock can be coordinated with a display manager.
+# In Hyprland sessions, starts hyprlock directly only when logind bridge handling is unavailable.
+LOG_FILE="/tmp/omarchy-lock-screen.log"
+LOCK_GUARD="/tmp/omarchy-lock-screen.guard"
+
+log() {
+  printf '%s [pid:%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$$" "$*" >> "$LOG_FILE"
+}
+
+guard_active() {
+  [[ -f $LOCK_GUARD ]] && (( $(date +%s) - $(cat "$LOCK_GUARD" 2>/dev/null || echo 0) < 2 ))
+}
+
+if guard_active; then
+  log "guard active; preventing re-entry storm, forcing direct hyprlock"
+  if omarchy-cmd-present hyprlock && ! pidof hyprlock >/dev/null 2>&1; then
+    hyprlock &
+    log "guard path: started hyprlock directly"
+  fi
+  exit 0
+fi
+date +%s > "$LOCK_GUARD"
+
+is_hyprland_session() {
+  [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} || ${XDG_CURRENT_DESKTOP:-} == *"Hyprland"* ]]
+}
 
 lock_via_logind() {
   local sid
   sid="${XDG_SESSION_ID:-}"
+  log "lock_via_logind: sid=${sid:-unset}"
 
   if [[ -n $sid ]] && loginctl lock-session "$sid" >/dev/null 2>&1; then
+    log "lock_via_logind: loginctl lock-session $sid succeeded"
     return 0
   fi
 
   if loginctl lock-session >/dev/null 2>&1; then
+    log "lock_via_logind: loginctl lock-session (implicit current) succeeded"
     return 0
   fi
 
+  log "lock_via_logind: failed"
   return 1
 }
 
-# Prefer logind lock so hyprlock-logind-bridge can coordinate lock/unlock with LightDM.
-if ! lock_via_logind; then
-  pidof hyprlock || hyprlock &
+hyprlock_bridge_active() {
+  systemctl --user is-active --quiet hyprlock-logind-bridge.service
+}
+
+ensure_hyprlock() {
+  if omarchy-cmd-present hyprlock && ! pidof hyprlock >/dev/null 2>&1; then
+    log "ensure_hyprlock: starting hyprlock"
+    hyprlock &
+  else
+    log "ensure_hyprlock: hyprlock already running or unavailable"
+  fi
+}
+
+locked_via_logind=false
+if lock_via_logind; then
+  locked_via_logind=true
+fi
+log "locked_via_logind=$locked_via_logind"
+
+if is_hyprland_session; then
+  log "session: hyprland detected"
+  if [[ $locked_via_logind != "true" ]]; then
+    log "fallback: logind lock failed, ensuring hyprlock"
+    ensure_hyprlock
+  elif ! hyprlock_bridge_active; then
+    # logind lock succeeded but no bridge is active to present the lock UI.
+    log "fallback: bridge inactive after logind lock, ensuring hyprlock"
+    ensure_hyprlock
+  else
+    log "bridge active after logind lock; bridge should handle hyprlock"
+  fi
+else
+  log "session: non-hyprland"
 fi
 
 # Set keyboard layout to default (first layout)
-hyprctl switchxkblayout all 0 > /dev/null 2>&1
+hyprctl switchxkblayout all 0 >/dev/null 2>&1
+log "set keyboard layout to index 0"
 
 # Ensure 1password is locked
-if pgrep -x "1password" >/dev/null; then
+if pgrep -x "1password" >/dev/null 2>&1; then
   1password --lock &
+  log "requested 1password --lock"
+else
+  log "1password not running"
 fi
 
 # Avoid running screensaver when locked
 pkill -f org.omarchy.screensaver
+log "pkill screensaver requested"

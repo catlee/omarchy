@@ -2,6 +2,7 @@
 
 # Listen on Hyprland's event socket and recover the internal display whenever
 # a monitor is removed.
+export PATH="$HOME/.local/share/omarchy/bin:$PATH"
 
 SOCKET="$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock"
 

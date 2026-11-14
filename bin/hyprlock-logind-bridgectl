@@ -1,5 +1,10 @@
 #!/bin/bash
 set -euo pipefail
+LOG_FILE="/tmp/hyprlock-logind-bridgectl.log"
+
+log() {
+  printf '%s [pid:%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$$" "$*" >> "$LOG_FILE"
+}
 
 usage() {
   cat <<'USAGE'
@@ -7,37 +12,84 @@ Usage: hyprlock-logind-bridgectl <lock|unlock|switch-user|status>
 USAGE
 }
 
+detect_graphical_session() {
+  local uid sid class type state
+  uid="$(id -u)"
+
+  while read -r sid; do
+    [[ -n $sid ]] || continue
+    class="$(loginctl show-session "$sid" -p Class --value 2>/dev/null || true)"
+    type="$(loginctl show-session "$sid" -p Type --value 2>/dev/null || true)"
+    state="$(loginctl show-session "$sid" -p State --value 2>/dev/null || true)"
+    if [[ $class == "user" && ( $type == "wayland" || $type == "x11" ) && $state == "active" ]]; then
+      printf '%s\n' "$sid"
+      return 0
+    fi
+  done < <(loginctl list-sessions --no-legend 2>/dev/null | awk -v uid="$uid" '$2 == uid {print $1}')
+
+  return 1
+}
+
+set_locked_hint() {
+  local sid="$1"
+  local value="$2"
+  local session_path
+  session_path="$(loginctl show-session "$sid" -p ObjectPath --value 2>/dev/null || true)"
+  if [[ -z $session_path ]]; then
+    session_path="/org/freedesktop/login1/session/_$sid"
+    log "set_locked_hint: ObjectPath missing for session $sid, fallback path=$session_path"
+  fi
+  if busctl call --system org.freedesktop.login1 "$session_path" org.freedesktop.login1.Session SetLockedHint b "$value" >/dev/null 2>&1; then
+    log "set_locked_hint: session=$sid value=$value succeeded"
+    return 0
+  fi
+  log "set_locked_hint: session=$sid value=$value failed"
+  return 1
+}
+
 require_session() {
-  if [ -z "${XDG_SESSION_ID:-}" ]; then
-    echo "XDG_SESSION_ID is not set; cannot determine current session" >&2
+  TARGET_SESSION_ID="$(detect_graphical_session || true)"
+  if [[ -z ${TARGET_SESSION_ID:-} ]]; then
+    log "require_session failed: no active graphical user session found"
+    echo "No active graphical user session found" >&2
     exit 1
   fi
+  log "target session: $TARGET_SESSION_ID"
 }
 
 cmd_lock() {
   require_session
-  loginctl lock-session "$XDG_SESSION_ID"
+  log "cmd_lock"
+  loginctl lock-session "$TARGET_SESSION_ID"
+  set_locked_hint "$TARGET_SESSION_ID" true || true
 }
 
 cmd_unlock() {
   require_session
-  loginctl unlock-session "$XDG_SESSION_ID"
+  log "cmd_unlock"
+  loginctl unlock-session "$TARGET_SESSION_ID"
+  set_locked_hint "$TARGET_SESSION_ID" false || true
 }
 
 cmd_switch_user() {
   require_session
-  loginctl lock-session "$XDG_SESSION_ID"
+  log "cmd_switch_user"
+  loginctl lock-session "$TARGET_SESSION_ID"
+  log "session lock requested before greeter handoff"
+  set_locked_hint "$TARGET_SESSION_ID" true || true
 
   if command -v busctl >/dev/null 2>&1 \
     && busctl --system tree org.freedesktop.DisplayManager >/dev/null 2>&1; then
-    if busctl --system call \
+      if busctl --system call \
         org.freedesktop.DisplayManager \
         /org/freedesktop/DisplayManager/Seat0 \
         org.freedesktop.DisplayManager.Seat \
         SwitchToGreeter >/dev/null 2>&1; then
+      log "SwitchToGreeter call succeeded"
       exit 0
     fi
   fi
+  log "SwitchToGreeter path unavailable or failed"
 
   local sid
   sid="$(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}' | while read -r id; do
@@ -49,9 +101,11 @@ cmd_switch_user() {
   done)"
 
   if [[ -n $sid ]] && loginctl activate "$sid" >/dev/null 2>&1; then
+    log "activated greeter session id=$sid"
     exit 0
   fi
 
+  log "no greeter backend detected"
   echo "No greeter activation backend detected. Session was locked." >&2
   exit 1
 }
@@ -64,21 +118,24 @@ cmd_status() {
     echo "$unit: inactive"
   fi
 
-  if [ -n "${XDG_SESSION_ID:-}" ]; then
-    echo "session: $XDG_SESSION_ID"
+  local sid
+  sid="$(detect_graphical_session || true)"
+  if [[ -n $sid ]]; then
+    echo "session: $sid"
     local locked_hint type seat
-    locked_hint="$(loginctl show-session "$XDG_SESSION_ID" -p LockedHint --value 2>/dev/null || true)"
-    type="$(loginctl show-session "$XDG_SESSION_ID" -p Type --value 2>/dev/null || true)"
-    seat="$(loginctl show-session "$XDG_SESSION_ID" -p Seat --value 2>/dev/null || true)"
+    locked_hint="$(loginctl show-session "$sid" -p LockedHint --value 2>/dev/null || true)"
+    type="$(loginctl show-session "$sid" -p Type --value 2>/dev/null || true)"
+    seat="$(loginctl show-session "$sid" -p Seat --value 2>/dev/null || true)"
     echo "locked_hint: ${locked_hint:-unknown}"
     echo "type: ${type:-unknown}"
     echo "seat: ${seat:-unknown}"
   else
-    echo "session: unknown (XDG_SESSION_ID unset)"
+    echo "session: unknown (no active graphical session)"
   fi
 }
 
 main() {
+  log "bridgectl invoked args='$*'"
   [ $# -eq 1 ] || {
     usage >&2
     exit 1
